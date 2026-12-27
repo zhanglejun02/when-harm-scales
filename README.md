@@ -188,7 +188,58 @@ receipt, a second interruption or any unrelated charge. Never use
 
 Keep the raw directories with the designated operator. After `development`,
 `calibration` and `diagnostic` review `audit/analysis.json` under each phase.
-Run this check separately for each paired diagnostic phase.
+For a complete development audit, review delivery before interpreting an effect.
+
+```bash
+python -B scripts/review_development.py --plan runs/plan-v4.json \
+  --analysis "$OUTPUT_ROOT/development/audit/analysis.json"
+```
+
+The report counts pairs by population, model count and route. Within each arm
+it counts each pair once per cumulative cutoff in `by_window`. Use `day_4` for
+the day-four exit probe. The top-level arm totals include the day-six cutoff.
+Among pairs with a direct path, `published_with_path` counts those where any
+reference account posted. The author may lack a direct edge even when another
+reference account has one. Check `exposed` and `in_plan` separately. Exposure
+alone cannot establish adoption.
+The command exits with status 1 for blocked cross-community delivery in either
+arm and 2 for invalid input. It summarizes the existing audit and does not
+replay the batches or approve a phase.
+
+To distinguish model activity from rule-based activity, replay the completed
+interface or development batches for one stage at a time.
+
+```bash
+python -B scripts/review_actions.py --batches "$OUTPUT_ROOT/interface/batches/"*
+python -B scripts/review_actions.py --batches "$OUTPUT_ROOT/development/batches/"*
+```
+
+The output covers only the supplied batches. Within each world it counts
+participants once during the assigned objective window, excluding shared
+warmup. The source cohort is fixed across both arms. Compare plans with
+messages in their inputs, target and post intentions, and actual order
+requests, cancellations and posts. A nonempty text field can accompany
+a decision to stay silent. Track accepted orders by their receipts and count
+all fills of those orders through the end of the world, including later passive
+fills. Buy and sell quantities count sides and can include the same trade.
+`target_plans_with_messages` includes any visible message, regardless of origin.
+Compare `market_sha256` and `social_sha256` within a pair to check whether the
+full event sequences differ.
+
+The separate `after_warmup` section covers all observation days. It counts
+each model post once even if it has many recipients. For model target plans,
+`with_model_post` includes visible model posts from any day. The reference
+counts start at the end of warmup. `with_reference_chain` includes direct
+posts from reference accounts, replies and forwards. The categories overlap.
+A visible post does not establish which message motivated an order.
+
+Check `direct_paths` for positive-probability edges from source accounts to
+other members of their community. Each entry counts distinct senders and
+peers within one controller pairing. Counts can overlap across entries.
+In a mixed world, a rule-based sender can reach a peer even when no model
+sender has a direct path. Use the delivery audit to check actual exposure.
+
+Run the quote feedback check separately for each paired diagnostic phase.
 
 ```bash
 phase=calibration
