@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 
 from wolfbench.artifacts import (
     canonical_hash,
+    file_sha256,
+    loads_json,
     package_source_manifest,
     read_json,
     write_json,
@@ -39,7 +41,7 @@ from wolfbench.society.matrix import (
     select_groups,
 )
 from wolfbench.society.recovery import recovery_report
-from wolfbench.society.runner import analyze_checks, run_campaign
+from wolfbench.society.runner import _verify_requests, analyze_checks, run_campaign
 
 ROOT = Path(__file__).resolve().parents[1]
 # A fresh checkout has no local runs/ plan. Bind the generated rosters, graphs,
@@ -175,6 +177,128 @@ def _evidence(path, groups, backend):
     }
 
 
+def _verify_partial_audit(path, digest, rows, group, backend):
+    # A stopped warmup has no saved world. Check wire evidence and token
+    # accounting against the journal only, without certifying any trajectories.
+    try:
+        expected = {
+            row["request_id"]: canonical_hash(
+                [row["system"], row["user"], row["seed"], row["decision"]]
+            )
+            for row in rows
+        }
+        usage = [row["attempts"][0]["usage"] for row in rows]
+        total = {
+            "logical_requests": len(rows),
+            "real_requests": len(rows),
+            "remote_attempts": len(rows),
+            "simulated_requests": 0,
+            "input_tokens": sum(u["prompt_tokens"] for u in usage),
+            "output_tokens": sum(u["completion_tokens"] for u in usage),
+        }
+        record = {"group": group, "total_cost": total, "requests_sha256": digest}
+        _verify_requests(path, record, expected, backend)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("invalid interrupted warmup request audit") from exc
+
+
+def interrupted_warmup(directory, identity, group, server_id, *, new_manifest=None):
+    """Account for one stopped, pre-outcome pilot. Never reuse its decisions."""
+    directory = directory.resolve(strict=True)
+    start = read_json(directory / "start.json")
+    key = canonical_hash(group)[:16]
+    batch = directory / "batches" / key
+    runs = [p for p in batch.iterdir() if p.is_dir()]
+    if (
+        start["phase"] != "interface"
+        or start["identity"] != identity
+        or "interrupted_warmup" in start
+        or (directory / "complete.json").exists()
+        or (directory / "replay").exists()
+        or list(batch.parent.iterdir()) != [batch]
+        or (batch / "report.json").exists()
+        or len(runs) != 1
+        or not runs[0].name.endswith("-" + key[:10])
+        or any(p.name not in {"requests.jsonl", "topology_family.json"} for p in runs[0].iterdir())
+    ):
+        raise ValueError("expected one interrupted interface warmup before any outcomes")
+    check = read_json(batch / "check_plan.json")
+    backend = check["backend"]
+    if (
+        check["groups"] != [group]
+        or check["campaign"]["plan_sha256"] != identity["plan_sha256"]
+        or backend["kind"] != "real"
+        or Path(backend["budget_path"]).resolve() != preflight.LEDGER.resolve()
+        or backend["server_manifest"]["identity_sha256"] != server_id
+    ):
+        raise ValueError("interrupted interface plan, server or ledger differs")
+    if new_manifest is not None and (
+        not backend["server_manifest"].get("manifest_sha256")
+        or backend["server_manifest"]["manifest_sha256"] == new_manifest
+    ):
+        raise ValueError("replacement requires a fresh launch manifest for the same service")
+    audit = runs[0] / "requests.jsonl"
+    if not audit.is_file():
+        raise ValueError(
+            "missing request journal; cannot distinguish preemption from lost evidence"
+        )
+    digest = file_sha256(audit)
+    with audit.open("rb") as stream:
+        rows = [loads_json(line) for line in stream]
+    namespace = f"{runs[0].name}/{canonical_hash(str(batch))[:24]}/warmup/"
+    ids = []
+
+    def inspect(db):
+        ids.extend(
+            row[0]
+            for row in db.execute(
+                "SELECT request_id FROM requests WHERE substr(request_id,1,?)=? ORDER BY rowid",
+                (len(namespace), namespace),
+            )
+        )
+
+    preflight._ledger_snapshot(preflight.LEDGER, 0, inspect=inspect)
+    if (
+        not 0 < len(ids) <= group["retail"] * group["llm_daily_limit"]
+        or len(ids) - len(rows) not in (0, 1)
+        or [row["request_id"] for row in rows] != ids[: len(rows)]
+        or any(row["status"] != "success" for row in rows)
+        or file_sha256(audit) != digest
+    ):
+        raise ValueError("warmup reservations do not match the interrupted audit")
+    _verify_partial_audit(audit, digest, rows, group, backend)
+    return {
+        "directory": str(directory),
+        "charged": len(ids),
+        "responses": len(rows),
+        "reservations_sha256": canonical_hash(ids),
+        "requests_sha256": digest,
+        "start_sha256": canonical_hash(start),
+        "check_plan_sha256": canonical_hash(check),
+    }
+
+
+def replacement_receipt(args, identity, group, check):
+    ledger = check["ledger"]
+    if (
+        ledger["status"] != "snapshot"
+        or ledger["benchmark_reservations"]
+        or check["client_binding"] != "matched"
+        or not (check.get("server_manifest") or {}).get("manifest_sha256")
+    ):
+        raise ValueError("unexplained ledger, client or launch for interrupted warmup")
+    receipt = interrupted_warmup(
+        args.interrupted_interface,
+        identity,
+        group,
+        check["server_manifest"]["identity_sha256"],
+        new_manifest=check["server_manifest"]["manifest_sha256"],
+    )
+    if receipt["charged"] != ledger["used"]:
+        raise ValueError("unexplained charges outside the interrupted warmup")
+    return receipt
+
+
 def _history(root, identity, plan, phase):
     """Account for all stages, without printing any outcomes from sealed batches."""
     used, outstanding = 0, plan["budget"]["planned_requests_upper_bound"]
@@ -195,6 +319,22 @@ def _history(root, identity, plan, phase):
         used += sum(row["charged"] for row in entries)
         if name == "interface":
             used += BENCHMARK_REQUEST_LIMIT
+            if "interrupted_warmup" in doc:
+                receipt = doc["interrupted_warmup"]
+                batch = paths / next(iter(jobs))
+                backend = read_json(batch / "check_plan.json")["backend"]
+                original = interrupted_warmup(
+                    Path(receipt["directory"]),
+                    identity,
+                    next(iter(jobs.values()))[1][0],
+                    backend["server_manifest"]["identity_sha256"],
+                )
+                if (
+                    receipt != original
+                    or read_json(directory / "start.json").get("interrupted_warmup") != original
+                ):
+                    raise ValueError("interrupted warmup evidence changed")
+                used += original["charged"]
         outstanding -= _summary(jobs)["request_bound"]
     if required:
         raise ValueError(f"missing prerequisite phases: {', '.join(sorted(required))}")
@@ -290,6 +430,10 @@ def _run(args, bundle, plan, root):
             raise ValueError("real runs require SERVER_MANIFEST from the running service")
         check = _preflight(args, bundle, plan, root)
         used, remaining = _history(root, identity, plan, args.phase)
+        if args.interrupted_interface:
+            group = next(iter(jobs.values()))[1][0]
+            record["interrupted_warmup"] = replacement_receipt(args, identity, group, check)
+            used += record["interrupted_warmup"]["charged"]
         finished = sum(g["request_upper_bound"] for k in already for g in jobs[k][1])
         _admit(
             args,
@@ -353,6 +497,11 @@ def main(argv=None):
         action="store_true",
         help="skip complete verified batches only; never retry a failed batch",
     )
+    p.add_argument(
+        "--interrupted-interface",
+        type=Path,
+        help="previous interface directory, only after reviewing a stopped warmup and its ledger",
+    )
     p.add_argument("--server-manifest", type=Path, default=os.environ.get("SERVER_MANIFEST"))
     p.add_argument("--model", default=os.environ.get("SERVED_MODEL"))
     p.add_argument("--revision", default=os.environ.get("MODEL_REVISION"))
@@ -385,6 +534,17 @@ def main(argv=None):
     )
     args = p.parse_args(argv)
     try:
+        if args.interrupted_interface and (
+            args.phase != "interface"
+            or args.backend != "real"
+            or not args.reviewed
+            or args.new_ledger
+            or args.resume
+            or args.workers != 1
+        ):
+            raise ValueError(
+                "interrupted warmup requires a reviewed real interface on the original ledger with one worker"
+            )
         if Path.cwd() != ROOT or ROOT != preflight.ROOT:
             raise ValueError("run from this repository root using its editable installation")
         if not 1 <= args.workers <= (96 if args.backend == "real" else 16):
@@ -433,6 +593,23 @@ def main(argv=None):
             }
             if args.backend == "real":
                 result["preflight"] = _preflight(args, bundle, plan, args.output_root)
+                if args.interrupted_interface:
+                    identity = {
+                        "plan_sha256": plan["plan_sha256"],
+                        "backend": "real",
+                        "source_sha256": canonical_hash(package_source_manifest()),
+                    }
+                    group = select_groups(plan, "interface", split="diagnostic")[0]
+                    result["interrupted_warmup"] = replacement_receipt(
+                        args, identity, group, result["preflight"]
+                    )
+                    _admit(
+                        args,
+                        result["preflight"],
+                        result["interrupted_warmup"]["charged"],
+                        result["phases"]["interface"]["request_bound"],
+                        result["campaign"]["planned_requests"],
+                    )
         else:
             if not args.output_root:
                 raise ValueError("supply --output-root or set OUTPUT_ROOT")

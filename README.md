@@ -119,8 +119,9 @@ After acceptance, the first diagnostic run is
 python -B scripts/run_study.py development --backend real --execute --reviewed
 ```
 
-Inspect each phase's `complete.json`, diagnostics and remaining allowance before
-continuing. `--reviewed` records that review. Stop if the source never reaches
+Only the interface writes `after.json`. Inspect each phase's `complete.json`,
+diagnostics and remaining allowance before continuing. The `--reviewed` flag
+records that review. Stop if the source never reaches
 peers, blocked messages leak, or all outcomes saturate. Failures consume budget.
 The single ledger lives at `runs/campaign-real-requests.db`. The default ceiling
 is 40,000. Starting with `calibration` the cumulative upper bound exceeds it.
@@ -154,6 +155,31 @@ Start with one worker. For an unfinished non-interface phase interrupted between
 verified batches, add `--resume` to the same command. For failed or incomplete
 batches, stop and inventory with `python -m wolfbench society recover --help`.
 Preserve the database, WAL, logs and original paths. Never retry charges blindly.
+
+If the scheduler stopped the first pilot **during warmup**, first verify the
+worker has exited. Run `society recover` on its original batch. Require one
+unresolved interface group, no completed warmup and no replay reservations.
+Keep every reservation, including a final request without a response. The
+original request journal must still exist. The launcher checks response bodies,
+usage, provenance and reservation order. Without a saved warmup it cannot
+independently reconstruct the interrupted participant observations. After
+review, preview one replacement in a fresh output root on the same checkout
+and ledger, using the original model and a new launch manifest.
+
+```bash
+previous="$OUTPUT_ROOT/interface"
+export OUTPUT_ROOT="$PWD/runs/replacement"
+python -B scripts/run_study.py interface --backend real --reviewed \
+  --interrupted-interface "$previous"
+```
+
+Compare the preview's `interrupted_warmup` counts with the inventory. Add
+`--execute` only after they agree. The replacement runs the whole group from
+scratch, bills the new requests and records the interrupted spend separately.
+Keep the new output root for later phases, which recheck the original receipts.
+This path rejects a completed warmup, a failed response, more than one missing
+receipt, a second interruption or any unrelated charge. Never use
+`--new-ledger` for recovery.
 
 </details>
 
