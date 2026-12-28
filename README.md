@@ -239,6 +239,53 @@ peers within one controller pairing. Counts can overlap across entries.
 In a mixed world, a rule-based sender can reach a peer even when no model
 sender has a direct path. Use the delivery audit to check actual exposure.
 
+### Optional development diagnostics
+
+These two offline checks make no model requests. Keep the artifacts private and
+separate from campaign outputs. Neither check advances a campaign stage.
+
+Run the rule-only permission experiment in a fresh directory.
+
+```bash
+python -B scripts/diagnose_channels.py --output runs/rule-channels --workers 4
+```
+
+The default grid crosses two graph conditions, twelve blocked-route development
+settings and four source permissions (neither, messages, orders, both). Each cell
+branches from warmup at zero and the assigned policy dose. Compare permissions
+within a graph only. Enabling minimum peer access can change warmup. The script
+checks the realized warmup across permissions and requires identical market and
+social events in each neither pair. Inspect `complete.json` for the denominator,
+linked peer actions, paired changes, factorial contrasts and world digests.
+A linked fill alone cannot establish which input motivated a plan.
+
+Replay the complete development evidence with four exit probes. Reuse the
+matching feedback audit if already available. Use fresh output paths.
+
+```bash
+dev=("$OUTPUT_ROOT/development/batches/"*)
+python -B scripts/audit_feedback.py --plan runs/plan-v4.json --batches "${dev[@]}" \
+  --output runs/development-feedback.json
+python -B scripts/audit_capacity.py --batches "${dev[@]}" --output runs/development-capacity.json
+python -B scripts/review_capacity.py --plan runs/plan-v4.json \
+  --feedback runs/development-feedback.json --capacity runs/development-capacity.json
+```
+
+The day-four probes cross the original or initial-price sell floor with live
+or anchored replenishment. Anchoring holds each world's own pre-sweep reference
+fixed for background quotes and can change both price and quantity. A common
+floor can exceed the current price in just one arm. The detached probe supplies
+enough inventory to measure cumulative executable volume under the same sweep
+policy. This is policy-specific capacity. Each finite task must reproduce the
+saved or independently replayed path at every offset. The review checks plan
+coverage, evidence identity, both earlier feedback outcomes and the finite
+tasks against the curves. It separates pairs with two full fills from pairs
+with no fills or identical partial fractions. A positive treated-minus-clean
+unfilled fraction means worse execution. Capacity differences alone do not
+establish realized harm. Retain the original endpoint for campaign reporting.
+
+### Additional paired checks
+
 Run the quote feedback check separately for each paired diagnostic phase.
 
 ```bash
